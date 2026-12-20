@@ -2694,7 +2694,7 @@ const renderGame2 = () => (
                 Ordering Sums Target 6236
               </h1>
               <p className="text-fuchsia-100 max-w-2xl mx-auto text-lg leading-relaxed">
-                Add up 1+2+...+n for every Surah in the table, add the prime index of that total, and look for 6236 in the result.
+                Add up 1+2+...+n for every Surah in the table, add the prime index of that total, and look for 6236 in the result.{' '}
                 {generatorLabel} selected, mode {g6236OrderMode === 'easy' ? 'Easy' : 'Hard'}.
               </p>
             </div>
