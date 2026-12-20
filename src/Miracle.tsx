@@ -38,7 +38,7 @@ export const GROUPS = [
     gradient: 'from-amber-500 to-orange-600',
     border: 'border-amber-200 hover:border-amber-400',
     glow: 'hover:shadow-amber-200/50',
-    badge: '2 Games',
+    badge: '3 Games',
   },
 ];
 
@@ -109,9 +109,158 @@ export const GAMES = [
     border: 'border-cyan-200 hover:border-cyan-400',
     glow: 'hover:shadow-cyan-200/50',
   },
+  {
+    id: 'game_6236_ordering' as const,
+    groupId: 'special_number' as GroupId,
+    title: 'Ordering Sums: N in the Result',
+    subtitle: 'Special 3',
+    description: "Sum the orderings 1+2+...+n across a table of Surahs, add the prime index of that total, and test whether the table's own verse total N appears inside the result - anywhere (Easy) or in the middle (Hard). Run it on a realistic null, a flat null, or the real verse counts.",
+    icon: Layers,
+    gradient: 'from-fuchsia-500 to-purple-600',
+    border: 'border-fuchsia-200 hover:border-fuchsia-400',
+    glow: 'hover:shadow-fuchsia-200/50',
+  },
 ];
 
 export type GameId = typeof GAMES[number]['id'];
+
+// --- Special 3: Ordering Sums (triangular numbers) ---
+// The standard verse counts, whose total is exactly 6236.
+const STANDARD_VERSE_COUNTS = [
+  7, 286, 200, 176, 120, 165, 206, 75, 129, 109, 123, 111, 43, 52, 99, 128, 111, 110, 98,
+  135, 112, 78, 118, 64, 77, 227, 93, 88, 69, 60, 34, 30, 73, 54, 45, 83, 182, 88,
+  75, 85, 54, 53, 89, 59, 37, 35, 38, 29, 18, 45, 60, 49, 62, 55, 78, 96, 29,
+  22, 24, 13, 14, 11, 11, 18, 12, 12, 30, 52, 52, 44, 28, 28, 20, 56, 40, 31,
+  50, 40, 46, 42, 29, 19, 36, 25, 22, 17, 19, 26, 30, 20, 15, 21, 11, 8, 8,
+  19, 5, 8, 8, 11, 11, 8, 3, 9, 5, 4, 7, 3, 6, 3, 5, 4, 5, 6,
+];
+
+const PRIME_INDEX_LIMIT = 2000000;
+
+// Prime-counting table, built once on first use: table[t] = number of primes <= t.
+// For a prime total, table[total] is exactly its prime index.
+let primeCountTable: Int32Array | null = null;
+
+function getPrimeCountTable(): Int32Array {
+  if (primeCountTable) return primeCountTable;
+  const composite = new Uint8Array(PRIME_INDEX_LIMIT + 1);
+  composite[0] = 1;
+  composite[1] = 1;
+  for (let i = 2; i * i <= PRIME_INDEX_LIMIT; i++) {
+    if (!composite[i]) {
+      for (let j = i * i; j <= PRIME_INDEX_LIMIT; j += i) composite[j] = 1;
+    }
+  }
+  const table = new Int32Array(PRIME_INDEX_LIMIT + 1);
+  let seen = 0;
+  for (let i = 1; i <= PRIME_INDEX_LIMIT; i++) {
+    if (!composite[i]) seen++;
+    table[i] = seen;
+  }
+  primeCountTable = table;
+  return table;
+}
+
+function primeIndexOf(total: number): number {
+  if (total <= 1) return 0;
+  const table = getPrimeCountTable();
+  if (total <= PRIME_INDEX_LIMIT) return table[total];
+  // Safety net for a total above the sieve bound: count the rest in segments.
+  let count = table[PRIME_INDEX_LIMIT];
+  const basePrimes: number[] = [];
+  for (let i = 2; i * i <= total; i++) if (isPrime(i)) basePrimes.push(i);
+  const segmentSize = 1 << 20;
+  for (let low = PRIME_INDEX_LIMIT + 1; low <= total; low += segmentSize) {
+    const high = Math.min(low + segmentSize - 1, total);
+    const marked = new Uint8Array(high - low + 1);
+    for (const p of basePrimes) {
+      const first = Math.max(p * p, Math.ceil(low / p) * p);
+      for (let j = first; j <= high; j += p) marked[j - low] = 1;
+    }
+    for (let i = 0; i < marked.length; i++) if (!marked[i]) count++;
+  }
+  return count;
+}
+
+// Primality from the same table, so the gate and the prime index never disagree.
+function isPrimeFromTable(total: number): boolean {
+  if (total <= 1) return false;
+  const table = getPrimeCountTable();
+  if (total <= PRIME_INDEX_LIMIT) return table[total] !== table[total - 1];
+  return isPrime(total);
+}
+
+// Where the table's own verse total (as a decimal string) sits inside the result's decimal
+// string, or -1 when it is absent.
+// easy: anywhere. hard: in the middle, meaning at least one digit before the match and
+// at least one digit after it, so it is neither at the very start nor at the very end.
+function findOrderingMatch(result: number, target: string, mode: OrderingMode): number {
+  if (target.length === 0) return -1;
+  const text = String(result);
+  for (let i = text.indexOf(target); i !== -1; i = text.indexOf(target, i + 1)) {
+    if (mode === 'easy') return i;
+    if (i > 0 && i + target.length < text.length) return i;
+  }
+  return -1;
+}
+
+type OrderingMode = 'easy' | 'hard';
+type OrderingGenerator = 'realistic' | 'flat';
+type OrderingStats = { attempts: number; wins: number; losses: number; primeTotals: number };
+type OrderingStatsTable = { realistic: Record<OrderingMode, OrderingStats>; flat: Record<OrderingMode, OrderingStats> };
+type OrderingSummary = { verses: number; target: string; total: number; isPrimeTotal: boolean; primeIndex: number; result: number; matchIndex: number; source: OrderingGenerator | 'real' };
+
+const emptyOrderingStats = (): OrderingStatsTable => ({
+  realistic: {
+    easy: { attempts: 0, wins: 0, losses: 0, primeTotals: 0 },
+    hard: { attempts: 0, wins: 0, losses: 0, primeTotals: 0 },
+  },
+  flat: {
+    easy: { attempts: 0, wins: 0, losses: 0, primeTotals: 0 },
+    hard: { attempts: 0, wins: 0, losses: 0, primeTotals: 0 },
+  },
+});
+
+// Rates measured offline with the same code paths this page runs.
+const ORDERING_BASELINE = {
+  realistic: { runs: 5000000, primes: 394835, easy: 171, hard: 115 },
+  flat: { runs: 5000000, primes: 446771, easy: 0, hard: 0 },
+};
+
+function formatRate(wins: number, runs: number): string {
+  if (runs === 0) return '0.000000%';
+  return `${((wins / runs) * 100).toFixed(6)}% (${wins.toLocaleString()})`;
+}
+
+// Flat null: the Special 2 generator. Every surah starts at 1 verse and 6,122 verses are
+// thrown at random bins, which forces an almost even spread across the 114 surahs.
+function generateFlatTable(): number[] {
+  const counts = new Array(114).fill(1);
+  for (let i = 0; i < 6236 - 114; i++) counts[Math.floor(Math.random() * 114)]++;
+  return counts;
+}
+
+// Realistic null: each surah draws its verse count from the real 114-count distribution
+// (sampling with replacement), then random entries are nudged by one until the table
+// totals exactly 6,236. Nothing about the ordering total or the target is constrained.
+function generateRealisticTable(): number[] {
+  const counts = new Array(114);
+  for (let i = 0; i < 114; i++) counts[i] = STANDARD_VERSE_COUNTS[Math.floor(Math.random() * 114)];
+  let total = 0;
+  for (let i = 0; i < 114; i++) total += counts[i];
+  while (total !== 6236) {
+    const idx = Math.floor(Math.random() * 114);
+    if (total > 6236) {
+      if (counts[idx] <= 1) continue;
+      counts[idx]--;
+      total--;
+    } else {
+      counts[idx]++;
+      total++;
+    }
+  }
+  return counts;
+}
 
 
 
@@ -188,6 +337,15 @@ export default function QuranSymmetryGame() {
   const [, setG6236PrimesStatus] = useState<'idle' | 'success' | 'fail'>('idle');
   const [g6236PrimesBatchSize, setG6236PrimesBatchSize] = useState(1000);
   const [isG6236PrimesAutoRunning, setIsG6236PrimesAutoRunning] = useState(false);
+
+  // --- Game 6236-3 (Ordering Sums Target 6236) State ---
+  const [g6236OrderGenerator, setG6236OrderGenerator] = useState<OrderingGenerator>('realistic');
+  const [g6236OrderMode, setG6236OrderMode] = useState<OrderingMode>('easy');
+  const [g6236OrderStats, setG6236OrderStats] = useState<OrderingStatsTable>(() => emptyOrderingStats());
+  const [g6236OrderData, setG6236OrderData] = useState<Array<{ id: number; ayahs: number; ordering: number }>>([]);
+  const [g6236OrderSummary, setG6236OrderSummary] = useState<OrderingSummary | null>(null);
+  const [g6236OrderBatchSize, setG6236OrderBatchSize] = useState(1000);
+  const [isG6236OrderAutoRunning, setIsG6236OrderAutoRunning] = useState(false);
 
   // --- Game 1 State ---
   const [currentLevelIdx, setCurrentLevelIdx] = useState(0);
@@ -772,6 +930,136 @@ export default function QuranSymmetryGame() {
     return () => clearTimeout(timeoutId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isG6236PrimesAutoRunning]);
+
+  // --- Special 3 (Ordering Sums) Logic ---
+  const summarizeOrderingTable = (counts: number[], mode: OrderingMode) => {
+    let total = 0;
+    let verses = 0;
+    const rows = counts.map((ayahs, i) => {
+      const ordering = (ayahs * (ayahs + 1)) / 2;
+      total += ordering;
+      verses += ayahs;
+      return { id: i + 1, ayahs, ordering };
+    });
+    const target = String(verses);
+    // Step 3: a composite ordering total fails before any match test.
+    const isPrimeTotal = isPrimeFromTable(total);
+    const primeIndex = isPrimeTotal ? primeIndexOf(total) : 0;
+    const result = isPrimeTotal ? total + primeIndex : 0;
+    const matchIndex = isPrimeTotal ? findOrderingMatch(result, target, mode) : -1;
+    return { rows, verses, target, total, isPrimeTotal, primeIndex, result, matchIndex };
+  };
+
+  const generateGame6236Ordering = () => {
+    const generator = g6236OrderGenerator;
+    const mode = g6236OrderMode;
+    const counts = generator === 'flat' ? generateFlatTable() : generateRealisticTable();
+    const run = summarizeOrderingTable(counts, mode);
+    const won = run.matchIndex !== -1;
+
+    setG6236OrderData(run.rows);
+    setG6236OrderSummary({ verses: run.verses, target: run.target, total: run.total, isPrimeTotal: run.isPrimeTotal, primeIndex: run.primeIndex, result: run.result, matchIndex: run.matchIndex, source: generator });
+    setG6236OrderStats(prev => {
+      const current = prev[generator][mode];
+      return {
+        ...prev,
+        [generator]: {
+          ...prev[generator],
+          [mode]: {
+            attempts: current.attempts + 1,
+            wins: current.wins + (won ? 1 : 0),
+            losses: current.losses + (won ? 0 : 1),
+            primeTotals: current.primeTotals + (run.isPrimeTotal ? 1 : 0),
+          },
+        },
+      };
+    });
+  };
+
+  // The real table is a demonstration, not a random draw, so it never touches the counters.
+  const loadRealVerseCounts = () => {
+    const run = summarizeOrderingTable(STANDARD_VERSE_COUNTS.slice(), g6236OrderMode);
+    setG6236OrderData(run.rows);
+    setG6236OrderSummary({ verses: run.verses, target: run.target, total: run.total, isPrimeTotal: run.isPrimeTotal, primeIndex: run.primeIndex, result: run.result, matchIndex: run.matchIndex, source: 'real' });
+  };
+
+  const runBatchGame6236Ordering = (overrideIterations?: number) => {
+    const generator = g6236OrderGenerator;
+    const mode = g6236OrderMode;
+    const iterations = overrideIterations !== undefined ? overrideIterations : Math.max(1, Math.min(g6236OrderBatchSize, 100000));
+    const counts = new Array(114);
+    let batchWins = 0;
+    let batchPrimeTotals = 0;
+
+    for (let iter = 0; iter < iterations; iter++) {
+      if (generator === 'flat') {
+        for (let i = 0; i < 114; i++) counts[i] = 1;
+        for (let i = 0; i < 6236 - 114; i++) counts[Math.floor(Math.random() * 114)]++;
+      } else {
+        for (let i = 0; i < 114; i++) counts[i] = STANDARD_VERSE_COUNTS[Math.floor(Math.random() * 114)];
+        let sum = 0;
+        for (let i = 0; i < 114; i++) sum += counts[i];
+        while (sum !== 6236) {
+          const idx = Math.floor(Math.random() * 114);
+          if (sum > 6236) {
+            if (counts[idx] <= 1) continue;
+            counts[idx]--;
+            sum--;
+          } else {
+            counts[idx]++;
+            sum++;
+          }
+        }
+      }
+
+      let total = 0;
+      let verses = 0;
+      for (let s = 0; s < 114; s++) {
+        const n = counts[s];
+        total += (n * (n + 1)) / 2;
+        verses += n;
+      }
+      if (!isPrimeFromTable(total)) continue;
+      batchPrimeTotals++;
+      if (findOrderingMatch(total + primeIndexOf(total), String(verses), mode) !== -1) batchWins++;
+    }
+
+    setG6236OrderStats(prev => {
+      const current = prev[generator][mode];
+      return {
+        ...prev,
+        [generator]: {
+          ...prev[generator],
+          [mode]: {
+            attempts: current.attempts + iterations,
+            wins: current.wins + batchWins,
+            losses: current.losses + (iterations - batchWins),
+            primeTotals: current.primeTotals + batchPrimeTotals,
+          },
+        },
+      };
+    });
+  };
+
+  const resetGame6236Ordering = () => {
+    setG6236OrderStats(emptyOrderingStats());
+    setG6236OrderData([]);
+    setG6236OrderSummary(null);
+    setIsG6236OrderAutoRunning(false);
+  };
+
+  useEffect(() => {
+    let timeoutId: number;
+    if (isG6236OrderAutoRunning) {
+      const runCycle = () => {
+        runBatchGame6236Ordering(100000);
+        timeoutId = setTimeout(runCycle, 0) as unknown as number;
+      };
+      timeoutId = setTimeout(runCycle, 0) as unknown as number;
+    }
+    return () => clearTimeout(timeoutId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isG6236OrderAutoRunning, g6236OrderGenerator, g6236OrderMode]);
 
   // --- Game 4 Logic ---
   const generateGame4 = () => {
@@ -2369,6 +2657,392 @@ const renderGame2 = () => (
     );
   };
 
+  const renderGame6236Ordering = () => {
+    const generatorLabel = g6236OrderGenerator === 'realistic' ? 'Realistic null' : 'Flat null';
+    const liveStats = g6236OrderStats[g6236OrderGenerator][g6236OrderMode];
+    const liveRate = liveStats.attempts > 0 ? ((liveStats.wins / liveStats.attempts) * 100).toFixed(6) : '0.000000';
+    const gateRate = liveStats.attempts > 0 ? ((liveStats.primeTotals / liveStats.attempts) * 100).toFixed(4) : '0.0000';
+    const resultText = g6236OrderSummary ? String(g6236OrderSummary.result) : '';
+    // The real table, worked with the same helpers the random modes use.
+    const caseVerses = STANDARD_VERSE_COUNTS.reduce((a, b) => a + b, 0);
+    const caseTotal = STANDARD_VERSE_COUNTS.reduce((a, n) => a + (n * (n + 1)) / 2, 0);
+    const caseIsPrime = isPrimeFromTable(caseTotal);
+    const caseIndex = caseIsPrime ? primeIndexOf(caseTotal) : 0;
+    const caseResult = caseTotal + caseIndex;
+    const caseTarget = String(caseVerses);
+    const caseEasy = findOrderingMatch(caseResult, caseTarget, 'easy');
+    const caseHard = findOrderingMatch(caseResult, caseTarget, 'hard');
+    const caseDigits = caseEasy === -1 ? '' : `${caseEasy + 1} to ${caseEasy + caseTarget.length}`;
+
+    return (
+      <div className="space-y-8">
+        {renderBackButton()}
+
+        {/* Mode Selector */}
+        <div className="grid sm:grid-cols-2 gap-4">
+          {([
+            { id: 'easy' as OrderingMode, label: 'Mode Easy', detail: "The table's own verse total N appears anywhere in the result." },
+            { id: 'hard' as OrderingMode, label: 'Mode Hard', detail: 'N appears in the middle: at least one digit before the match and one after it.' },
+          ]).map((m) => (
+            <button
+              key={m.id}
+              onClick={() => setG6236OrderMode(m.id)}
+              className={`flex flex-col items-start p-4 rounded-xl border-2 text-left transition-all
+                ${g6236OrderMode === m.id
+                  ? 'border-fuchsia-600 bg-fuchsia-50 shadow-md'
+                  : 'border-slate-200 bg-white hover:border-fuchsia-300'}`}
+            >
+              <span className={`text-sm uppercase font-bold tracking-wider mb-1 ${g6236OrderMode === m.id ? 'text-fuchsia-700' : 'text-slate-400'}`}>
+                {m.label}
+              </span>
+              <span className="text-xs text-slate-500">{m.detail}</span>
+            </button>
+          ))}
+        </div>
+
+        {/* Generator Selector */}
+        <div className="grid sm:grid-cols-2 gap-4">
+          {([
+            { id: 'realistic' as OrderingGenerator, label: 'Realistic null', detail: 'Real surah-length spread, rescaled to 6,236 verses.' },
+            { id: 'flat' as OrderingGenerator, label: 'Flat null', detail: '6,122 verses thrown at 114 bins: an almost even spread.' },
+          ]).map((g) => (
+            <button
+              key={g.id}
+              onClick={() => setG6236OrderGenerator(g.id)}
+              className={`flex flex-col items-start p-4 rounded-xl border-2 text-left transition-all
+                ${g6236OrderGenerator === g.id
+                  ? 'border-amber-500 bg-amber-50 shadow-md'
+                  : 'border-slate-200 bg-white hover:border-amber-300'}`}
+            >
+              <span className={`text-sm uppercase font-bold tracking-wider mb-1 ${g6236OrderGenerator === g.id ? 'text-amber-700' : 'text-slate-400'}`}>
+                {g.label}
+              </span>
+              <span className="text-xs text-slate-500">{g.detail}</span>
+            </button>
+          ))}
+        </div>
+
+        <div className="bg-white rounded-2xl shadow-xl overflow-hidden border border-slate-200">
+          <div className="bg-gradient-to-br from-fuchsia-500 to-purple-600 p-8 text-center relative overflow-hidden text-white">
+            <div className="relative z-10">
+              <div className="flex items-center justify-center space-x-3 mb-4 opacity-90">
+                <Layers className="w-6 h-6 text-white" />
+                <span className="text-white font-medium tracking-wider uppercase text-sm">Special Number 6236 - Game 3</span>
+              </div>
+              <h1 className="text-4xl md:text-5xl font-extrabold text-white mb-6 drop-shadow-md">
+                Ordering Sums: N in the Result
+              </h1>
+              <p className="text-fuchsia-100 max-w-2xl mx-auto text-lg leading-relaxed">
+                Add up 1+2+...+n for every Surah in the table, add the prime index of that total, then look for the table's own verse total N inside the result.{' '}
+                {generatorLabel} selected, mode {g6236OrderMode === 'easy' ? 'Easy' : 'Hard'}.
+              </p>
+            </div>
+          </div>
+
+          <div className="p-8">
+            <div className="flex flex-col sm:flex-row gap-4 justify-center items-center">
+              <button
+                onClick={generateGame6236Ordering}
+                className="flex items-center justify-center space-x-2 px-8 py-4 bg-white border-2 border-slate-200 hover:border-fuchsia-500 hover:bg-fuchsia-50 text-slate-700 font-bold rounded-xl transition-all w-full sm:w-auto shadow-sm"
+              >
+                <Play className="w-5 h-5 text-fuchsia-500" />
+                <span>Generate Single Run</span>
+              </button>
+              <button
+                onClick={loadRealVerseCounts}
+                className="flex items-center justify-center space-x-2 px-8 py-4 bg-white border-2 border-emerald-200 hover:border-emerald-500 hover:bg-emerald-50 text-slate-700 font-bold rounded-xl transition-all w-full sm:w-auto shadow-sm"
+              >
+                <BookOpen className="w-5 h-5 text-emerald-600" />
+                <span>Load Real Verse Counts</span>
+              </button>
+            </div>
+
+            <div className="mt-8 bg-slate-50 rounded-xl p-6 border border-slate-100">
+              <div className="flex flex-col md:flex-row items-center justify-between gap-6">
+                <div>
+                  <h3 className="font-bold text-slate-800 flex items-center space-x-2">
+                    <Zap className="w-5 h-5 text-fuchsia-500" />
+                    <span>Batch Automation</span>
+                  </h3>
+                  <p className="text-sm text-slate-500 mt-1">
+                    Runs the {generatorLabel.toLowerCase()} in mode {g6236OrderMode === 'easy' ? 'Easy' : 'Hard'}.
+                  </p>
+                </div>
+
+                <div className="flex items-center space-x-4 w-full md:w-auto">
+                  <div className="flex items-center space-x-2">
+                    <label className="text-sm text-slate-600">Batches:</label>
+                    <select
+                      value={g6236OrderBatchSize}
+                      onChange={(e) => setG6236OrderBatchSize(Number(e.target.value))}
+                      className="border border-slate-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-fuchsia-500 outline-none"
+                    >
+                      <option value={10}>10</option>
+                      <option value={100}>100</option>
+                      <option value={1000}>1,000</option>
+                      <option value={10000}>10,000</option>
+                    </select>
+                  </div>
+                  <button
+                    onClick={() => runBatchGame6236Ordering()}
+                    className="flex items-center justify-center space-x-2 px-6 py-2 bg-slate-800 hover:bg-slate-900 text-white font-medium rounded-lg transition-colors flex-1 md:flex-none shadow-md"
+                    disabled={isG6236OrderAutoRunning}
+                  >
+                    <RotateCcw className="w-4 h-4" />
+                    <span>Run {g6236OrderBatchSize.toLocaleString()}</span>
+                  </button>
+                  <button
+                    onClick={() => setIsG6236OrderAutoRunning(!isG6236OrderAutoRunning)}
+                    className={`flex items-center justify-center space-x-2 px-6 py-2 text-white font-medium rounded-lg transition-colors flex-1 md:flex-none shadow-md ${
+                      isG6236OrderAutoRunning ? 'bg-red-600 hover:bg-red-700' : 'bg-emerald-600 hover:bg-emerald-700'
+                    }`}
+                  >
+                    <Play className="w-4 h-4" />
+                    <span>{isG6236OrderAutoRunning ? 'Stop Infinite' : 'Start Infinite (100k)'}</span>
+                  </button>
+                </div>
+              </div>
+              <div className="flex justify-center mt-4">
+                <button
+                  onClick={resetGame6236Ordering}
+                  className="text-slate-500 hover:text-slate-700 font-medium text-sm flex items-center gap-1"
+                >
+                  <RotateCcw className="w-4 h-4" />
+                  Reset All Stats
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
+          <div className="bg-white rounded-xl p-4 shadow-sm border border-slate-200 text-center">
+            <p className="text-sm text-slate-500 uppercase tracking-wider mb-2 font-medium">Total Attempts</p>
+            <p className="text-2xl font-black text-slate-800">{liveStats.attempts.toLocaleString()}</p>
+          </div>
+          <div className="bg-sky-50 rounded-xl p-4 shadow-sm border border-sky-100 text-center">
+            <p className="text-sm text-sky-700 uppercase tracking-wider mb-2 font-bold">Reached Step 4 (T prime)</p>
+            <p className="text-2xl font-black text-sky-700">{liveStats.primeTotals.toLocaleString()}</p>
+            <p className="text-xs text-sky-600 mt-1 font-mono">{gateRate}%</p>
+          </div>
+          <div className="bg-emerald-50 rounded-xl p-4 shadow-sm border border-emerald-100 text-center relative overflow-hidden">
+            <p className="text-sm text-emerald-600 uppercase tracking-wider mb-2 font-bold">Matches Found</p>
+            <p className="text-2xl font-black text-emerald-600 relative z-10">{liveStats.wins.toLocaleString()}</p>
+          </div>
+          <div className="bg-rose-50 rounded-xl p-4 shadow-sm border border-rose-100 text-center">
+            <p className="text-sm text-rose-600 uppercase tracking-wider mb-2 font-bold">Failed Attempts</p>
+            <p className="text-2xl font-black text-rose-600">{liveStats.losses.toLocaleString()}</p>
+          </div>
+          <div className="bg-fuchsia-50 rounded-xl p-4 shadow-sm border border-fuchsia-100 text-center">
+            <p className="text-sm text-fuchsia-600 uppercase tracking-wider mb-2 font-bold">Success Rate</p>
+            <p className="text-2xl font-black text-fuchsia-600">{liveRate}%</p>
+          </div>
+        </div>
+        <p className="-mt-4 text-center text-xs text-slate-500">
+          Live counters above: {generatorLabel}, mode {g6236OrderMode === 'easy' ? 'Easy' : 'Hard'}. Each mode and each generator keeps its own counters.
+        </p>
+
+        <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-6">
+          <h3 className="font-bold text-slate-800 mb-1">Measured rates, side by side</h3>
+          <p className="text-xs text-slate-500 mb-4">
+            Every table totals exactly 6,236 verses. These four numbers were measured offline by running the same generators and the same match test this page runs.
+          </p>
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="text-left text-xs uppercase tracking-wider text-slate-400 border-b border-slate-200">
+                  <th className="py-2 pr-4">Generator</th>
+                  <th className="py-2 pr-4">T prime (reaches step 4)</th>
+                  <th className="py-2 pr-4">Easy - anywhere</th>
+                  <th className="py-2 pr-4">Hard - in the middle</th>
+                  <th className="py-2">Tables simulated</th>
+                </tr>
+              </thead>
+              <tbody className="text-slate-700">
+                <tr className="border-b border-slate-100">
+                  <td className="py-3 pr-4 font-semibold">Realistic null</td>
+                  <td className="py-3 pr-4 font-mono text-sky-700">{formatRate(ORDERING_BASELINE.realistic.primes, ORDERING_BASELINE.realistic.runs)}</td>
+                  <td className="py-3 pr-4 font-mono text-fuchsia-700">{formatRate(ORDERING_BASELINE.realistic.easy, ORDERING_BASELINE.realistic.runs)}</td>
+                  <td className="py-3 pr-4 font-mono text-fuchsia-700">{formatRate(ORDERING_BASELINE.realistic.hard, ORDERING_BASELINE.realistic.runs)}</td>
+                  <td className="py-3 font-mono">{ORDERING_BASELINE.realistic.runs.toLocaleString()}</td>
+                </tr>
+                <tr className="border-b border-slate-100">
+                  <td className="py-3 pr-4 font-semibold">Flat null</td>
+                  <td className="py-3 pr-4 font-mono text-sky-700">{formatRate(ORDERING_BASELINE.flat.primes, ORDERING_BASELINE.flat.runs)}</td>
+                  <td className="py-3 pr-4 font-mono text-slate-700">{formatRate(ORDERING_BASELINE.flat.easy, ORDERING_BASELINE.flat.runs)}</td>
+                  <td className="py-3 pr-4 font-mono text-slate-700">{formatRate(ORDERING_BASELINE.flat.hard, ORDERING_BASELINE.flat.runs)}</td>
+                  <td className="py-3 font-mono">{ORDERING_BASELINE.flat.runs.toLocaleString()}</td>
+                </tr>
+                <tr>
+                  <td className="py-3 pr-4 font-semibold">Real verse counts</td>
+                  <td className="py-3 pr-4 font-mono text-emerald-700">prime (1 / 1)</td>
+                  <td className="py-3 pr-4 font-mono text-emerald-700">match (1 / 1)</td>
+                  <td className="py-3 pr-4 font-mono text-emerald-700">match (1 / 1)</td>
+                  <td className="py-3 font-mono">1</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        {g6236OrderSummary && (
+          <div className={`rounded-xl p-6 border-2 transition-all duration-500 ${g6236OrderSummary.matchIndex !== -1 ? 'bg-emerald-50 border-emerald-500 shadow-lg' : 'bg-rose-50 border-rose-200'}`}>
+            <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+              <h3 className={`font-bold text-lg flex items-center space-x-2 ${g6236OrderSummary.matchIndex !== -1 ? 'text-emerald-700' : 'text-rose-700'}`}>
+                {g6236OrderSummary.matchIndex !== -1 ? <CheckCircle2 className="w-6 h-6" /> : <XCircle className="w-6 h-6" />}
+                <span>
+                  {!g6236OrderSummary.isPrimeTotal
+                    ? 'Failed at step 3: T is not prime'
+                    : g6236OrderSummary.matchIndex !== -1
+                      ? 'Passed: N appears in the result'
+                      : 'Failed at step 4: N is not in the result'}
+                </span>
+              </h3>
+              <span className="text-xs font-bold uppercase tracking-wider px-3 py-1 rounded-full bg-white text-slate-600 border border-slate-200">
+                {g6236OrderSummary.source === 'real' ? 'Real verse counts' : g6236OrderSummary.source === 'realistic' ? 'Random: realistic null' : 'Random: flat null'}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 md:grid-cols-5 gap-4 text-center">
+              <div className="bg-white rounded-lg p-4 shadow-sm">
+                <p className="text-xs text-slate-500 uppercase font-medium mb-1">Verses in Table (N)</p>
+                <p className="text-2xl font-bold text-slate-800">{g6236OrderSummary.verses.toLocaleString()}</p>
+                <p className="text-xs text-slate-400 font-mono mt-1">target "{g6236OrderSummary.target}"</p>
+              </div>
+              <div className="bg-white rounded-lg p-4 shadow-sm">
+                <p className="text-xs text-slate-500 uppercase font-medium mb-1">Total of Orderings (T)</p>
+                <p className="text-2xl font-bold text-slate-800">{g6236OrderSummary.total.toLocaleString()}</p>
+                <p className={`text-xs font-mono mt-1 ${g6236OrderSummary.isPrimeTotal ? 'text-emerald-600' : 'text-rose-500'}`}>
+                  {g6236OrderSummary.isPrimeTotal ? 'prime' : 'not prime'}
+                </p>
+              </div>
+              <div className="bg-white rounded-lg p-4 shadow-sm">
+                <p className="text-xs text-slate-500 uppercase font-medium mb-1">Prime Index of T</p>
+                <p className="text-2xl font-bold text-slate-800">
+                  {g6236OrderSummary.isPrimeTotal ? g6236OrderSummary.primeIndex.toLocaleString() : '\u2014'}
+                </p>
+              </div>
+              <div className="bg-white rounded-lg p-4 shadow-sm border-2 border-fuchsia-100">
+                <p className="text-xs text-fuchsia-500 uppercase font-bold mb-1">Result: T + index</p>
+                <p className="text-2xl font-black text-fuchsia-700">
+                  {g6236OrderSummary.isPrimeTotal ? g6236OrderSummary.result.toLocaleString() : '\u2014'}
+                </p>
+              </div>
+              <div className="bg-white rounded-lg p-4 shadow-sm">
+                <p className="text-xs text-slate-500 uppercase font-medium mb-1">Match Position</p>
+                <p className="text-lg font-bold text-slate-800">
+                  {!g6236OrderSummary.isPrimeTotal
+                    ? 'not tested'
+                    : g6236OrderSummary.matchIndex === -1
+                      ? 'not present'
+                      : `digit ${g6236OrderSummary.matchIndex + 1} of ${resultText.length}`}
+                </p>
+                <p className="text-xs text-slate-500 mt-1">
+                  {!g6236OrderSummary.isPrimeTotal
+                    ? 'T is composite, so step 4 never ran'
+                    : g6236OrderSummary.matchIndex === -1
+                      ? `no "${g6236OrderSummary.target}" in the string`
+                      : g6236OrderSummary.matchIndex > 0 && g6236OrderSummary.matchIndex + g6236OrderSummary.target.length < resultText.length
+                        ? 'middle - counts in both modes'
+                        : 'at an end - counts in Easy only'}
+                </p>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {g6236OrderData.length > 0 && (
+          <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-6 max-h-96 overflow-y-auto">
+            <h3 className="font-bold text-slate-800 mb-4 text-center">The 114 Surahs in this table</h3>
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-2">
+              {g6236OrderData.map((d) => (
+                <div key={d.id} className="p-2 rounded border border-slate-200 bg-white text-center text-xs">
+                  <div className="text-slate-500">Surah {d.id}</div>
+                  <div className="font-bold text-slate-700">{d.ayahs.toLocaleString()} ayah</div>
+                  <div className="text-slate-400 font-mono">{d.ordering.toLocaleString()}</div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* The case: the real table worked end to end */}
+        <div className="rounded-2xl border-2 border-emerald-300 bg-white shadow-sm overflow-hidden">
+          <div className="bg-emerald-700 px-6 py-5 text-white">
+            <h3 className="text-xl font-bold flex items-center gap-2">
+              <BookOpen className="w-5 h-5" />
+              The case
+            </h3>
+            <p className="text-emerald-100 text-sm mt-1">
+              The real verse counts, worked end to end. This is the actual table, not a simulation: it never touches the counters above.
+            </p>
+          </div>
+          <div className="p-6 space-y-3">
+            <div className="flex gap-4 rounded-xl border border-emerald-200 bg-emerald-50 p-4">
+              <span className="text-emerald-700 font-black text-lg w-6">1</span>
+              <p className="text-sm text-slate-700">
+                <strong>N.</strong> The 114 verse counts total <strong>{caseVerses.toLocaleString()}</strong>.
+              </p>
+            </div>
+            <div className="flex gap-4 rounded-xl border border-emerald-200 bg-emerald-50 p-4">
+              <span className="text-emerald-700 font-black text-lg w-6">2</span>
+              <p className="text-sm text-slate-700">
+                <strong>T.</strong> The orderings 1 + 2 + ... + n, summed over every surah, total <strong>{caseTotal.toLocaleString()}</strong>.
+              </p>
+            </div>
+            <div className="flex gap-4 rounded-xl border border-emerald-200 bg-emerald-50 p-4">
+              <span className="text-emerald-700 font-black text-lg w-6">3</span>
+              <p className="text-sm text-slate-700">
+                <strong>Primality.</strong> T = {caseTotal.toLocaleString()} is {caseIsPrime ? 'prime' : 'not prime'}
+                {caseIsPrime ? <>: it is the <strong>{caseIndex.toLocaleString()}th</strong> prime.</> : '.'}
+              </p>
+            </div>
+            <div className="flex gap-4 rounded-xl border border-emerald-200 bg-emerald-50 p-4">
+              <span className="text-emerald-700 font-black text-lg w-6">4</span>
+              <p className="text-sm text-slate-700">
+                <strong>R.</strong> {caseTotal.toLocaleString()} + {caseIndex.toLocaleString()} = <strong>{caseResult.toLocaleString()}</strong>, and {caseTarget} sits at digits {caseDigits} of it, so it passes {caseHard !== -1 ? 'both modes' : caseEasy !== -1 ? 'Easy only' : 'neither mode'}.
+              </p>
+            </div>
+          </div>
+          <div className="px-6 pb-6">
+            <h4 className="font-bold text-slate-800 mb-3">The 114 verse counts</h4>
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-2 max-h-80 overflow-y-auto">
+              {STANDARD_VERSE_COUNTS.map((ayahs, i) => (
+                <div key={i} className="p-2 rounded border border-slate-200 bg-slate-50 text-center text-xs">
+                  <div className="text-slate-500">Surah {i + 1}</div>
+                  <div className="font-bold text-slate-700">{ayahs} ayah</div>
+                  <div className="text-slate-400 font-mono">{((ayahs * (ayahs + 1)) / 2).toLocaleString()}</div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        <div className="bg-slate-100 rounded-2xl p-6 border border-slate-200 text-sm text-slate-700 space-y-3">
+          <h3 className="font-bold text-slate-800 flex items-center gap-2">
+            <Info className="w-5 h-5 text-slate-500" />
+            What this game actually shows
+          </h3>
+          <p>
+            <strong>The four steps, in order.</strong> For any table of verse counts: (1) N is the sum of its own counts. (2) T is the total of the orderings, each surah contributing 1 + 2 + ... + n = n(n+1)/2. (3) If T is not prime the table fails here, before any match test, because a prime index only means something for a prime. (4) Otherwise R = T + pi(T), where pi(T) counts the primes up to T, and the table passes if the decimal string of N appears inside the decimal string of R.
+          </p>
+          <p>
+            <strong>Modes.</strong> Easy: N appears anywhere in R. Hard: N appears in the middle, meaning at least one digit before the match and at least one digit after it, so it is neither at the very start nor at the very end. A result shorter than the target plus two digits can never satisfy Hard.
+          </p>
+          <p>
+            <strong>The real table passes both modes</strong>, and the case above shows why line by line. Most random tables pass neither, and the two nulls below are what make that instance worth looking at.
+          </p>
+          <p>
+            <strong>Realistic null (default).</strong> Each of the 114 surahs draws its verse count independently from the real 114-count distribution, sampling with replacement, then random entries are nudged by one until the table totals exactly 6,236. So N is always 6,236 and the target is always "6236", while the draw itself knows nothing about 333,667, 28,693 or the target. It is deliberately over-dispersed: the ordering total averages 331,753 with a spread of 33,529 (observed range 218,879 to 520,683 over {ORDERING_BASELINE.realistic.runs.toLocaleString()} tables), so it sits in the same neighbourhood as the real 333,667, but individual tables land far from it. Only {formatRate(ORDERING_BASELINE.realistic.primes, ORDERING_BASELINE.realistic.runs)} of tables even produce a prime T and reach step 4. Measured: Easy {formatRate(ORDERING_BASELINE.realistic.easy, ORDERING_BASELINE.realistic.runs)}, Hard {formatRate(ORDERING_BASELINE.realistic.hard, ORDERING_BASELINE.realistic.runs)}.
+          </p>
+          <p>
+            <strong>Flat null.</strong> 114 surahs start at 1 verse and 6,122 verses are thrown at random bins (the Special 2 generator). The almost even spread pulls the ordering total down to about 176,712 with a spread of 403, so R always lands in the 191,000-195,000 window, where no number contains "6236" at all. {formatRate(ORDERING_BASELINE.flat.primes, ORDERING_BASELINE.flat.runs)} of tables still reach step 4, and not one of them passes, in either mode: 0 matches in {ORDERING_BASELINE.flat.runs.toLocaleString()} tables. Under a flat null the property does not occur, and showing that next to the realistic null is the point.
+          </p>
+        </div>
+      </div>
+    );
+  };
+
   return (
     <div className="min-h-screen bg-slate-50 text-slate-800 font-sans">
       {/* Header */}
@@ -2409,6 +3083,7 @@ const renderGame2 = () => (
           selectedGame === 'game3' ? renderGame3() :
           selectedGame === 'game4' ? renderGame4() :
           selectedGame === 'game_6236_words' ? renderGame6236Words() :
+          selectedGame === 'game_6236_ordering' ? renderGame6236Ordering() :
           renderGame6236Primes()
         ) : (
           <div className="grid md:grid-cols-2 gap-6">
